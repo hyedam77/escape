@@ -249,7 +249,6 @@
   const EN_MOVE_RATE=0.045;   // 이동 중 (약 22초)
   const EN_SETTLE_RATE=0.02;  // 멈췄지만 아직 시야 회복 중
   const EN_CALM_RATE=0.26;    // 시야/줌 회복 완료 후 본격 충전 (약 4초)
-  const EN_MIN_USE=0.08;
   const PULSE_R_MIN=140, PULSE_R_MAX=470;
   const PULSE_F_MIN=220, PULSE_F_MAX=780;
   const STUN_MIN=0.6,    STUN_MAX=3.0;   // 에너지 비례 마비 시간(초)
@@ -257,13 +256,19 @@
   const TAP_MAX_MS=230, TAP_GAP_MS=320, TAP_MOVE=18;
 
   // ---- 포인트 통과 연출 (일시 정지 + 전체 맵 공개) ----
-  const INTER_ABSORB=0.50;                       // 색이 플레이어에게 흡수되는 구간
-  const INTER_OUT=0.40, INTER_HOLD_T=1.10, INTER_IN=0.40;
-  const INTER_TOTAL=INTER_ABSORB+INTER_OUT+INTER_HOLD_T+INTER_IN;
+  // 색 획득 연출: 첫 획득은 천천히 보여주고, 이후엔 짧게 (흐름 유지)
+  const INTER_FULL ={absorb:0.50, out:0.40, hold:1.10, in:0.40};   // 2.4초
+  const INTER_SHORT={absorb:0.30, out:0.25, hold:0.40, in:0.25};   // 1.2초
+  let INTER_ABSORB, INTER_OUT, INTER_HOLD_T, INTER_IN, INTER_TOTAL;
+  function setInterTiming(full){
+    const t=full?INTER_FULL:INTER_SHORT;
+    INTER_ABSORB=t.absorb; INTER_OUT=t.out; INTER_HOLD_T=t.hold; INTER_IN=t.in;
+    INTER_TOTAL=INTER_ABSORB+INTER_OUT+INTER_HOLD_T+INTER_IN;
+  }
+  setInterTiming(true);
   const CLEAR_HOLD=3.4;                          // 7색 회복 후 세계를 보여주는 시간
   const SLOTS_FLOOR=4, SLOTS_WALL=2;             // 색 하나당 슬롯 수 (희소하게)
 
-  const INTRO_HOLD=3.0, INTRO_ZOOM_T=0.9;
 
   const COLS=7, ROWS=9, CELL=210, WALL_T=20, OPEN_EXTRA=0.34;
 
@@ -340,14 +345,11 @@
     const m=Math.floor(t/60), sec=t-m*60;
     return (m<10?'0':'')+m+':'+(sec<10?'0':'')+sec.toFixed(1);
   };
-  // 시야 밖 유령 접근에 대한 아주 약한 신호
-  const DANGER_FAR_MUL=2.1;  // 시야의 이 배율 밖은 신호 없음
   const TELL_MAX_A=0.80;     // 기척 신호 밝기 상한
 
   // ---- 진행에 따른 플레이 영역 축소 (index = 획득한 포인트 수) ----
   const MAP_SCALE_BY_PROGRESS=[1.00, 0.94, 0.88, 0.82, 0.76, 0.70, 0.64, 0.60];
   const BOUND_LERP=1.6;      // 경계가 좁혀지는 속도
-  const BOUND_MARGIN=26;     // 경계 안쪽 여유
   let screenFlash=null, fizzles=[];
 
   function buildMaze(){
@@ -548,38 +550,6 @@
     return openCells.filter(c=> c.x>bounds.x0+pad && c.x<bounds.x1-pad
                              && c.y>bounds.y0+pad && c.y<bounds.y1-pad);
   }
-  // 다음 포인트 위치 — 영역 안 / 벽 아님 / 플레이어와 멀리 / 직전 위치와 다른 방향
-  function pickNextPointCell(lastX,lastY){
-    const list=cellsInBounds(CELL*0.35);
-    if(!list.length) return {x:(bounds.x0+bounds.x1)/2, y:(bounds.y0+bounds.y1)/2};
-    const span=Math.min(bounds.x1-bounds.x0, bounds.y1-bounds.y0);
-    const minD=Math.max(CELL*2.0, span*0.42);
-    let best=null, bs=-1;
-    for(const c of list){
-      if(inWall(c.x,c.y,26)) continue;
-      const dp=Math.hypot(c.x-player.x, c.y-player.y);
-      if(dp<minD) continue;
-      let sc=Math.min(dp, span)*0.8 + Math.random()*140;
-      if(lastX!==undefined){
-        const dl=Math.hypot(c.x-lastX,c.y-lastY);
-        if(dl<minD*0.8) continue;
-        // 직전 포인트와 반대 방향일수록 가점
-        const a1=Math.atan2(lastY-player.y, lastX-player.x);
-        const a2=Math.atan2(c.y-player.y, c.x-player.x);
-        let da=Math.abs(a1-a2); if(da>Math.PI) da=Math.PI*2-da;
-        sc += da*90;
-      }
-      if(sc>bs){ bs=sc; best=c; }
-    }
-    if(!best){                     // 조건이 너무 빡세면 단계적으로 완화
-      for(const c of list){
-        if(inWall(c.x,c.y,26)) continue;
-        const dp=Math.hypot(c.x-player.x, c.y-player.y);
-        if(dp>bs){ bs=dp; best=c; }
-      }
-    }
-    return best||list[0];
-  }
   // 아직 되찾지 못한 색을 남은 포인트에 무작위로 다시 배정한다
   function reassignColors(){
     const pool=[];
@@ -689,7 +659,6 @@
   function visionRadius(){
     return Math.max(70, visionCeiling(elapsed)-movePenalty+stopBonus+lightBonus());
   }
-  function detectRadius(){ return visionRadius()*DETECT_MUL+DETECT_ADD; }
   function spawnInterval(t){
     const k=Math.min(1,t/SPAWN_DECAY_T);
     return SPAWN_START-(SPAWN_START-SPAWN_MIN)*k;
@@ -902,7 +871,6 @@
     pauseBtn.classList.remove('on'); muteBtn.classList.remove('on');
     hideTip();
   }
-  function endGame(won){ won ? showResult(true) : loseGame(null); }
 
   function update(dt){
     stateT+=dt;
@@ -927,7 +895,6 @@
       if(stateT>=ENDING_T) showResult(true);
       return;
     }
-    if(state==='intro'){ if(stateT>=INTRO_HOLD){state='transition'; stateT=0;} return; }
     if(state==='interlude'){
       // 유령/스폰/시야/에너지/시간 모두 정지. 연출만 진행.
       for(const p of pulses) p.t+=dt;
@@ -961,13 +928,6 @@
       if(stateT>=CLEAR_HOLD){
         recoverFx=null; state='ending'; stateT=0; 
         boundsT=boundsFor(0);          // 세계가 원래 크기로 되돌아간다
-      }
-      return;
-    }
-    if(state==='transition'){
-      if(stateT>=INTRO_ZOOM_T){
-        state='playing'; stateT=0; hud.classList.add('visible'); pauseBtn.classList.add('on'); muteBtn.classList.add('on');
-        if(exits.length) screenFlash={rgb:exits[targetIdx].color.rgb, t:0};
       }
       return;
     }
@@ -1142,6 +1102,7 @@
           if(exits.length===0){ state='clearing'; stateT=0; SFX.clear(); return; }
           boundsT=boundsFor(cleared);          // 플레이 영역이 실제로 좁아진다
           targetIdx=Math.min(targetIdx, exits.length-1);
+          setInterTiming(cleared===1);
           state='interlude'; stateT=0; interApplied=false;
           return;
         } else if(!fizzles.some(f=>f.x===ex.x&&f.y===ex.y)){
@@ -1406,6 +1367,20 @@
     }
 
 
+    // 다음에 채울 칸 = 지금 찾는 색 (위치는 알려주지 않고, 색만 계속 보여준다)
+    if(exits.length && (state==='playing'||state==='paused') && bodyEmpty<0.001){
+      const col=exits[targetIdx].color;
+      const L=36/EXIT_COLORS.length, n=clearOrder.length;
+      const y1=22-n*L, y0=y1-L;
+      const pa=0.42+0.22*Math.sin(performance.now()/380);
+      c.save(); bBody(c,1); c.clip();
+      c.fillStyle='rgba('+col.rgb+','+pa+')';
+      c.fillRect(-18,y0,36,L);
+      c.fillStyle='rgba('+col.rgb+','+(pa*0.35)+')';
+      c.fillRect(-18,y0-L*0.6,36,L*0.6);           // 위로 살짝 번지는 빛
+      c.restore();
+    }
+
     // 유리 윤곽
     c.strokeStyle='rgba(255,253,246,.85)'; c.lineWidth=2; bBody(c,1); c.stroke();
     c.fillStyle='rgba(255,255,255,.42)';
@@ -1617,35 +1592,6 @@
     c.restore();
   }
 
-  function drawEnergyRing(c, x, y, z){
-    const e=energy;
-    const R=(PLAYER_R+12)*z;
-    c.save(); c.translate(x,y);
-    if(e>0.005){
-      // 바탕
-      c.strokeStyle='rgba(226,234,250,.12)';
-      c.lineWidth=2.0*z;
-      c.beginPath(); c.arc(0,0,R,0,Math.PI*2); c.stroke();
-      // 차오른 만큼 — 색 구분 없이 하나의 밝기
-      c.lineCap='round';
-      c.strokeStyle='rgba(226,240,255,'+(0.35+0.45*e)+')';
-      c.lineWidth=2.6*z;
-      c.beginPath(); c.arc(0,0,R,-Math.PI/2,-Math.PI/2+Math.PI*2*e); c.stroke();
-      c.lineCap='butt';
-    }
-    // 가득 찬 순간: 한 번 크게 퍼졌다가 사라진다
-    if(fullFx>=0){
-      const k=Math.min(1,fullFx/FULL_FX_T);
-      const ease=1-Math.pow(1-k,2);
-      c.strokeStyle='rgba(255,253,242,'+((1-k)*0.9)+')';
-      c.lineWidth=(3.4*(1-k)+1)*z;
-      c.beginPath(); c.arc(0,0,R+ease*26*z,0,Math.PI*2); c.stroke();
-      c.strokeStyle='rgba(255,253,242,'+((1-k)*0.55)+')';
-      c.lineWidth=3.0*z;
-      c.beginPath(); c.arc(0,0,R,0,Math.PI*2); c.stroke();
-    }
-    c.restore();
-  }
 
   function drawBoundary(c,bright){
     const b=bounds;
